@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>Rumine, locaux techniques</title>
+<meta name="robots" content="noindex, nofollow" />
+<meta name="theme-color" content="#0f4c5c" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet" />
+<style>
+  /* Écran de déverrouillage : les plans et les données sont chiffrés (AES-GCM, clé dérivée du mot de passe) */
+  :root{color-scheme:light dark}
+  html,body{height:100%;margin:0}
+  body{font:16px/1.5 Barlow,"Segoe UI",sans-serif;background:light-dark(#f3f5f4,#0b1416);color:light-dark(#10211f,#e5eeec)}
+  .lock{min-height:100%;display:grid;place-items:center;padding:24px;box-sizing:border-box}
+  .lock .card{width:100%;max-width:380px}
+  .lock .band{background:#0f4c5c;color:#fff;border-radius:14px 14px 0 0;padding:18px 20px}
+  .lock .band small{display:block;color:#cfe6ea;font-size:13px}
+  .lock .band h1{margin:2px 0 0;font:700 24px/1.1 "Barlow Semi Condensed",Barlow,sans-serif}
+  .lock form{background:light-dark(#fff,#122024);border:1px solid light-dark(#cfd8d6,#24363a);border-top:0;border-radius:0 0 14px 14px;padding:18px 20px 20px}
+  .lock label{display:block;font-weight:600;margin-bottom:6px}
+  .lock input[type=password]{width:100%;box-sizing:border-box;height:46px;border-radius:10px;border:1px solid light-dark(#b9c6c3,#2d4448);padding:0 12px;font:16px Barlow,sans-serif;background:transparent;color:inherit}
+  .lock input:focus-visible,.lock button:focus-visible{outline:3px solid #0f4c5c66;outline-offset:1px}
+  .lock .row{display:flex;align-items:center;gap:8px;margin:12px 0 14px;font-size:15px}
+  .lock .row input{width:20px;height:20px;accent-color:#0f4c5c}
+  .lock button{width:100%;height:48px;border:0;border-radius:10px;background:#f2a900;color:#1b1200;font:600 16px Barlow,sans-serif;cursor:pointer}
+  .lock button:disabled{opacity:.55;cursor:progress}
+  .lock .msg{min-height:22px;margin:10px 0 0;font-size:15px}
+  .lock .err{color:#b42318}
+  .lock .bar{height:6px;border-radius:6px;background:light-dark(#e6ebea,#0e1a1d);overflow:hidden;margin-top:10px;display:none}
+  .lock .bar i{display:block;height:100%;width:0;background:#0f4c5c;transition:width .2s ease-out}
+  @media (prefers-reduced-motion:reduce){.lock .bar i{transition:none}}
+</style>
+</head>
+<body>
+<div id="root">
+  <div class="lock">
+    <div class="card">
+      <div class="band"><small>Palais de Rumine, Lausanne</small><h1>Tournée des locaux techniques</h1></div>
+      <form id="f" autocomplete="on">
+        <label for="p">Mot de passe des plans</label>
+        <input id="p" type="password" autocomplete="current-password" required />
+        <div class="row"><input id="r" type="checkbox" checked /><label for="r" style="margin:0;font-weight:500">Se souvenir sur cet appareil</label></div>
+        <button id="b" type="submit">Ouvrir les plans</button>
+        <div class="bar" id="bar"><i id="fill"></i></div>
+        <p class="msg" id="m" role="status"></p>
+      </form>
+    </div>
+  </div>
+</div>
+<script>
+{
+  const KEY = 'rumine-pass';
+  const $ = (id) => document.getElementById(id);
+  let blob = null;
+
+  async function fetchData() {
+    if (blob) return blob;
+    const res = await fetch('data.bin', { cache: 'no-cache' });
+    if (!res.ok) throw new Error('fetch');
+    const total = Number(res.headers.get('Content-Length')) || 0;
+    const reader = res.body.getReader(); const parts = []; let got = 0;
+    $('bar').style.display = 'block';
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      parts.push(value); got += value.length;
+      $('m').textContent = `Téléchargement des plans : ${(got / 1048576).toFixed(1).replace('.', ',')} Mo`;
+      if (total) $('fill').style.width = `${Math.min(100, (got / total) * 100)}%`;
+    }
+    const out = new Uint8Array(got); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+    blob = out; return out;
+  }
+
+  async function unlock(pass, remember) {
+    $('b').disabled = true; $('m').className = 'msg'; $('m').textContent = 'Ouverture…';
+    try {
+      const buf = await fetchData();
+      $('m').textContent = 'Déchiffrement…';
+      const salt = buf.slice(0, 16), iv = buf.slice(16, 28), ct = buf.slice(28);
+      const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+      const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+      let plain;
+      try { plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)); }
+      catch { throw new Error('pass'); }
+      const hl = new DataView(plain.buffer).getUint32(0);
+      const head = JSON.parse(new TextDecoder().decode(plain.subarray(4, 4 + hl)));
+      const data = plain.subarray(4 + hl);
+      const urls = {};
+      for (const [id, [off, len]] of Object.entries(head.plans)) urls[id] = URL.createObjectURL(new Blob([data.subarray(off, off + len)], { type: 'image/webp' }));
+      globalThis.__PLAN_URLS = urls;
+      try { remember ? localStorage.setItem(KEY, pass) : localStorage.removeItem(KEY); } catch {}
+      const st = document.createElement('style'); st.textContent = head.css; document.head.appendChild(st);
+      const sc = document.createElement('script'); sc.src = URL.createObjectURL(new Blob([head.js], { type: 'text/javascript' }));
+      document.body.appendChild(sc);
+    } catch (e) {
+      $('b').disabled = false; $('m').className = 'msg err';
+      $('m').textContent = e.message === 'pass' ? 'Mot de passe incorrect. Vérifie-le et réessaie.' : 'Impossible de charger les plans. Vérifie ta connexion puis réessaie.';
+      try { if (e.message === 'pass') localStorage.removeItem(KEY); } catch {}
+    }
+  }
+
+  $('f').addEventListener('submit', (e) => { e.preventDefault(); unlock($('p').value.trim(), $('r').checked); });
+  let savedPass = null; try { savedPass = localStorage.getItem(KEY); } catch {}
+  if (savedPass) { $('p').value = savedPass; unlock(savedPass, true); }
+}
+</script>
+</body>
+</html>
